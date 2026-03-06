@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Aplikasi Chat (Remake)</title>
+    <style>
+        * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; margin: 0; padding: 0; }
+        body { background: #f0f2f5; display: flex; height: 100vh; align-items: center; justify-content: center; }
+
+        /* Layar Login */
+        #login-screen { background: white; padding: 40px; border-radius: 8px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); text-align: center; }
+        #login-screen input { padding: 10px; width: 100%; margin-bottom: 15px; border: 1px solid #ddd; border-radius: 4px; }
+        #login-screen button { padding: 10px 20px; width: 100%; background: #0084ff; color: white; border: none; border-radius: 4px; cursor: pointer; }
+
+        /* Layar Utama */
+        #app-screen { display: none; width: 900px; height: 600px; background: white; border-radius: 8px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); overflow: hidden; flex-direction: row; }
+        
+        /* Sidebar */
+        #sidebar { width: 300px; background: #333; color: white; display: flex; flex-direction: column; }
+        .sidebar-header { padding: 20px; background: #222; border-bottom: 1px solid #444; }
+        .sidebar-section { padding: 15px; flex: 1; overflow-y: auto; }
+        .sidebar-section h4 { font-size: 0.9em; color: #aaa; margin-bottom: 10px; text-transform: uppercase; }
+        
+        /* Tambahan CSS Flexbox & Badge untuk Notifikasi */
+        .contact-item { padding: 10px; margin-bottom: 5px; background: #444; border-radius: 4px; cursor: pointer; transition: 0.2s; display: flex; justify-content: space-between; align-items: center; }
+        .contact-item:hover { background: #555; }
+        .contact-item.active { background: #0084ff; font-weight: bold; }
+        .badge { background-color: #e74c3c; color: white; padding: 2px 8px; border-radius: 12px; font-size: 0.75em; font-weight: bold; }
+
+        /* Form Gabung Grup */
+        #room-form { display: flex; gap: 5px; margin-bottom: 20px; }
+        #room-form input { flex: 1; padding: 8px; border: none; border-radius: 4px; outline: none; }
+        #room-form button { padding: 8px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; }
+
+        /* Area Chat */
+        #chat-area { flex: 1; display: flex; flex-direction: column; background: #e5ddd5; }
+        #chat-header { padding: 20px; background: white; border-bottom: 1px solid #ddd; font-weight: bold; }
+        
+        #messages { flex: 1; padding: 20px; overflow-y: auto; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+        .msg { max-width: 60%; padding: 10px 15px; border-radius: 15px; font-size: 0.95em; position: relative; }
+        .msg.other { background: white; align-self: flex-start; border-bottom-left-radius: 0; }
+        .msg.me { background: #dcf8c6; align-self: flex-end; border-bottom-right-radius: 0; }
+        .msg-sender { font-size: 0.75em; color: #666; margin-bottom: 4px; font-weight: bold; }
+        .system-msg { align-self: center; background: rgba(0,0,0,0.1); padding: 5px 15px; border-radius: 20px; font-size: 0.8em; color: #555; }
+
+        /* Input Form */
+        #form { display: flex; padding: 15px; background: white; border-top: 1px solid #ddd; gap: 10px; }
+        #form input { flex: 1; padding: 12px; border: 1px solid #ccc; border-radius: 20px; outline: none; }
+        #form button { padding: 10px 20px; background: #0084ff; color: white; border: none; border-radius: 20px; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <div id="login-screen">
+        <h2>Aplikasi Chat</h2>
+        <p style="margin-bottom: 20px; color: #666;">Masukkan nama Anda untuk mulai</p>
+        <input type="text" id="username-input" placeholder="Nama Anda..." autocomplete="off">
+        <button id="login-btn">Masuk</button>
+    </div>
+
+    <div id="app-screen">
+        <div id="sidebar">
+            <div class="sidebar-header">
+                <h3>Halo, <span id="my-name"></span>!</h3>
+            </div>
+            <div class="sidebar-section">
+                <h4>Grup Chat</h4>
+                <form id="room-form">
+                    <input type="text" id="room-input" placeholder="Nama Grup..." autocomplete="off" required>
+                    <button type="submit">Gabung</button>
+                </form>
+                <div id="group-list"></div>
+
+                <h4 style="margin-top: 20px;">Orang Online</h4>
+                <div id="users-list"></div>
+            </div>
+        </div>
+        <div id="chat-area">
+            <div id="chat-header">Pilih kontak atau grup untuk memulai chat</div>
+            <ul id="messages"></ul>
+            <form id="form">
+                <input id="input" autocomplete="off" placeholder="Ketik pesan..." disabled />
+                <button id="send-btn" disabled>Kirim</button>
+            </form>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+        let myName = '';
+        let currentChatType = ''; 
+        let currentChatTarget = ''; 
+
+        // --- UPGRADE: Menyimpan history DAN jumlah pesan belum dibaca (unread) ---
+        const chatHistory = {};
+
+        function getHistory(chatId) {
+            if (!chatHistory[chatId]) {
+                chatHistory[chatId] = { messages: [], unread: 0 };
+            }
+            return chatHistory[chatId];
+        }
+
+        // Fungsi bantuan untuk menempelkan / menghapus badge merah di DOM
+        function updateBadgeDOM(type, targetId, count) {
+            const prefix = type === 'group' ? 'grup-' : 'user-';
+            const el = document.getElementById(prefix + targetId);
+            if (el) {
+                let badge = el.querySelector('.badge');
+                if (count > 0) {
+                    if (!badge) {
+                        badge = document.createElement('span');
+                        badge.className = 'badge';
+                        el.appendChild(badge);
+                    }
+                    badge.textContent = count;
+                } else if (badge) {
+                    badge.remove(); 
+                }
+            }
+        }
+
+        const loginScreen = document.getElementById('login-screen');
+        const appScreen = document.getElementById('app-screen');
+        const usernameInput = document.getElementById('username-input');
+        const loginBtn = document.getElementById('login-btn');
+        const myNameDisplay = document.getElementById('my-name');
+        
+        const usersList = document.getElementById('users-list');
+        const groupList = document.getElementById('group-list');
+        const roomForm = document.getElementById('room-form');
+        const roomInput = document.getElementById('room-input');
+        
+        const chatHeader = document.getElementById('chat-header');
+        const messages = document.getElementById('messages');
+        const form = document.getElementById('form');
+        const input = document.getElementById('input');
+        const sendBtn = document.getElementById('send-btn');
+
+        loginBtn.addEventListener('click', () => {
+            const nama = usernameInput.value.trim();
+            if (nama) {
+                myName = nama;
+                socket.emit('login', myName);
+                loginScreen.style.display = 'none';
+                appScreen.style.display = 'flex';
+                myNameDisplay.textContent = myName;
+            }
+        });
+
+        roomForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const roomName = roomInput.value.trim();
+            if (roomName) {
+                socket.emit('joinRoom', roomName);
+                
+                if (!document.getElementById('grup-' + roomName)) {
+                    const div = document.createElement('div');
+                    div.className = 'contact-item';
+                    div.id = 'grup-' + roomName;
+                    // Format isi dengan span supaya mudah disisipkan badge nantinya
+                    div.innerHTML = `<span>Grup: ${roomName}</span>`; 
+                    div.onclick = () => bukaChat('group', roomName, `Grup: ${roomName}`);
+                    groupList.appendChild(div);
+                }
+                roomInput.value = '';
+                bukaChat('group', roomName, `Grup: ${roomName}`);
+            }
+        });
+
+        socket.on('update_users', (users) => {
+            usersList.innerHTML = '';
+            for (let id in users) {
+                if (id !== socket.id) { 
+                    const div = document.createElement('div');
+                    div.className = 'contact-item';
+                    div.id = 'user-' + id;
+                    
+                    // Cek jika kontak ini punya pesan belum dibaca sebelumnya
+                    const historyObj = chatHistory[id];
+                    const unreadCount = historyObj ? historyObj.unread : 0;
+                    
+                    div.innerHTML = `<span>${users[id]}</span>`;
+                    if (unreadCount > 0) {
+                        div.innerHTML += `<span class="badge">${unreadCount}</span>`;
+                    }
+
+                    div.onclick = () => bukaChat('private', id, users[id]);
+                    usersList.appendChild(div);
+                }
+            }
+        });
+
+        function bukaChat(type, target, headerName) {
+            currentChatType = type;
+            currentChatTarget = target;
+            
+            chatHeader.textContent = `Chat dengan: ${headerName}`;
+            input.disabled = false;
+            sendBtn.disabled = false;
+            
+            messages.innerHTML = ''; // Bersihkan layar
+            
+            const historyObj = getHistory(target);
+            
+            // RESET NOTIFIKASI KARENA SUDAH DIBUKA
+            historyObj.unread = 0; 
+            updateBadgeDOM(type, target, 0);
+
+            // Render ulang isi pesan dari array .messages
+            historyObj.messages.forEach(chat => {
+                if (chat.tipe === 'system') {
+                    const li = document.createElement('li');
+                    li.className = 'system-msg';
+                    li.textContent = chat.teks;
+                    messages.appendChild(li);
+                } else {
+                    tampilkanPesan(chat.tipe, chat.pengirim, chat.teks);
+                }
+            });
+            scrollToBottom();
+
+            // Aktifkan sorotan di sidebar
+            document.querySelectorAll('.contact-item').forEach(el => el.classList.remove('active'));
+            const prefix = type === 'group' ? 'grup-' : 'user-';
+            const activeEl = document.getElementById(prefix + target);
+            if (activeEl) activeEl.classList.add('active');
+        }
+
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const msg = input.value.trim();
+            if (msg && currentChatTarget) {
+                // Simpan ke riwayat array .messages
+                getHistory(currentChatTarget).messages.push({ tipe: 'me', pengirim: myName, teks: msg });
+                
+                tampilkanPesan('me', myName, msg);
+
+                socket.emit('chatMessage', {
+                    type: currentChatType,
+                    target: currentChatTarget,
+                    msg: msg
+                });
+                
+                input.value = '';
+            }
+        });
+
+        socket.on('message', (data) => {
+            if (data.type === 'group' && data.pengirimId === socket.id) return;
+
+            // ID target history: (Kalau grup = nama grup, kalau private = ID si pengirim)
+            const conversationId = data.type === 'private' ? data.pengirimId : data.target;
+            const historyObj = getHistory(conversationId);
+
+            // Simpan pesan
+            historyObj.messages.push({ tipe: 'other', pengirim: data.pengirimNama, teks: data.msg });
+
+            // Cek apakah kita sedang membuka chat tersebut?
+            if (currentChatTarget === conversationId) {
+                tampilkanPesan('other', data.pengirimNama, data.msg);
+            } else {
+                // TAMBAHKAN ANGKA NOTIFIKASI
+                historyObj.unread++;
+                updateBadgeDOM(data.type, conversationId, historyObj.unread);
+            }
+        });
+
+        socket.on('system_message', (data) => {
+            getHistory(data.room).messages.push({ tipe: 'system', pengirim: '', teks: data.msg });
+
+            if (currentChatTarget === data.room) {
+                const li = document.createElement('li');
+                li.className = 'system-msg';
+                li.textContent = data.msg;
+                messages.appendChild(li);
+                scrollToBottom();
+            }
+        });
+
+        function tampilkanPesan(kelas, pengirim, msg) {
+            const li = document.createElement('li');
+            li.className = `msg ${kelas}`;
+            li.innerHTML = `<div class="msg-sender">${pengirim}</div>${msg}`;
+            messages.appendChild(li);
+            scrollToBottom();
+        }
+
+        function scrollToBottom() {
+            messages.scrollTop = messages.scrollHeight;
+        }
+    </script>
+</body>
+</html>
